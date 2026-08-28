@@ -35,6 +35,20 @@ class Player(SQLModel, table= True):
     goals: int
     assists: int
 
+class Fixture(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    api_football_id: int
+    date: str
+    status: str
+    league: str
+    venue: str | None = None
+    home_team_name: str
+    home_team_logo: str
+    away_team_name: str
+    away_team_logo: str
+    home_goals: int | None = None
+    away_goals: int | None = None
+
 def get_session():
     with Session(engine) as session:
         yield session
@@ -120,3 +134,42 @@ def sync_players(team_id: int, session: Session = Depends(get_session)):
 @app.get("/players", response_model= list[Player])
 def get_players(session: Session = Depends(get_session)):
     return session.exec(select(Player)).all()
+
+def fetch_fixtures_data(team_id: int, season: int = 2024):
+    url = "https://v3.football.api-sports.io/fixtures"
+    headers = {"x-apisports-key": API_KEY}
+    params = {"team": team_id, "season": season}
+    response = requests.get(url, headers=headers, params=params)
+    return response.json()
+
+def build_fixture_object(fixture_data: dict) -> Fixture:
+    venue_info = fixture_data["fixture"].get("venue")
+    venue_name = venue_info.get("name") if venue_info else None
+    
+    return Fixture(
+        api_football_id=fixture_data["fixture"]["id"],
+        date=fixture_data["fixture"]["date"],
+        status=fixture_data["fixture"]["status"]["short"],
+        league=fixture_data["league"]["name"],
+        venue=venue_name,
+        home_team_name=fixture_data["teams"]["home"]["name"],
+        home_team_logo=fixture_data["teams"]["home"]["logo"],
+        away_team_name=fixture_data["teams"]["away"]["name"],
+        away_team_logo=fixture_data["teams"]["away"]["logo"],
+        home_goals=fixture_data["goals"]["home"],
+        away_goals=fixture_data["goals"]["away"]
+    )
+@app.post("/fixtures/sync/{team_id}", response_model=list[Fixture])
+def sync_fixtures(team_id: int, session: Session = Depends(get_session)):
+    data = fetch_fixtures_data(team_id)
+    if not data['response']:
+        raise HTTPException(status_code=404, detail=f"No fixtures found for team ID {team_id}")
+    
+    fixtures = [build_fixture_object(fixture) for fixture in data['response']]
+    session.add_all(fixtures)
+    session.commit()
+    return fixtures
+
+@app.get("/fixtures", response_model= list[Fixture])
+def get_fixtures(session: Session = Depends(get_session)):
+    return session.exec(select(Fixture)).all()
